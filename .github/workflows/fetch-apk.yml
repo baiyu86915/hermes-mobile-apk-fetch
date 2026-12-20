@@ -15,7 +15,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download APK (probe v4)
+      - name: Download APK (probe v5)
         shell: bash
         run: |
           set +e
@@ -25,12 +25,14 @@ jobs:
           APKUA="APKPure/3.19.15 (AUTOHUB)"
           PKG=ai.nousresearch.hermes.mobile
           echo "=== connectivity ==="
-          for u in https://apkpure.com/ https://d.apkpure.com/ https://api.pureapk.com/ https://apkmirror.com/ https://www.apkmirror.com/ https://apkfab.com/ https://apk.support/ https://apksos.com/ https://apkmonk.com/ https://www.apkmonk.com/ https://aptoide.com/ https://en.aptoide.com/ https://uptodown.com/ https://en.uptodown.com/ https://play.google.com/store/apps/details?id=$PKG https://github.com/; do
+          for u in https://apkpure.com/ https://api.pureapk.com/ https://apkmirror.com/ https://www.apkmirror.com/ https://apkfab.com/ https://apk.support/ https://apksos.com/ https://apkmonk.com/ https://aptoide.com/ https://uptodown.com/ "https://play.google.com/store/apps/details?id=$PKG&hl=en&gl=US" https://github.com/; do
             echo -n "$u => "; curl -sS -o /dev/null -w "%{http_code} %{time_total}s\n" --max-time 15 -A "$UA" "$u" 2>&1
           done
           echo "=== pureapk app_version API ==="
           curl -sS --max-time 30 -A "$APKUA" -H "Ual-Access-Businessid: projecta" -H "Accept: application/json" -o pureapk_api.json -w "%{http_code} %{size_download} %{content_type}\n" "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=$PKG"
           head -c 1500 pureapk_api.json; echo
+          grep -oE 'https?://[^"\\ ]+' pureapk_api.json | sort -u > urls.txt
+          echo "--- urls in api json:"; cat urls.txt
           echo "=== apkeep apk-pure ==="
           curl -sSL --max-time 120 -o apkeep "https://github.com/EFForg/apkeep/releases/download/1.1.0/apkeep-x86_64-unknown-linux-gnu" -w "apkeep dl: %{http_code}\n"
           chmod +x apkeep
@@ -39,29 +41,18 @@ jobs:
           ls -la
           cand=$(ls -S *.apk *.xapk 2>/dev/null | head -1)
           if [ -n "$cand" ] && [ "$(head -c 2 "$cand")" = "PK" ]; then mv "$cand" hermes.apk; echo "got $cand"; fi
-          echo "=== try download_url from API json if any ==="
-          if [ ! -f hermes.apk ] && [ -s pureapk_api.json ]; then
-            python3 - <<'PY'
-import json,re
-try:
-    d=json.load(open('pureapk_api.json'))
-    print(json.dumps(d)[:1500])
-    txt=json.dumps(d)
-    urls=re.findall(r'https://[^"\\ ]+', txt)
-    print('URLS:', urls[:10])
-    open('urls.txt','w').write('\n'.join(urls))
-except Exception as e:
-    print('parse err', e)
-PY
-            i=0
+          if [ ! -f hermes.apk ]; then
+            echo "=== try urls from api json ==="
             while read -r u; do
-              i=$((i+1))
-              case "$u" in *apkpure*|*.apk*|*download*) ;;& esac
-              echo "try $i: $u"
-              curl -sSL --max-time 90 -A "$APKUA" -H "Ual-Access-Businessid: projecta" -o cand.bin -w "%{http_code} %{size_download} %{content_type}\n" "$u"
+              [ -z "$u" ] && continue
+              echo "try: $u"
+              curl -sSL --max-time 120 -A "$APKUA" -H "Ual-Access-Businessid: projecta" -o cand.bin -w "%{http_code} %{size_download} %{content_type}\n" "$u"
               if [ "$(head -c 2 cand.bin)" = "PK" ]; then mv cand.bin hermes.apk; echo "downloaded from $u"; break; fi
             done < urls.txt
           fi
+          echo "=== apkmirror page probe ==="
+          curl -sSL --max-time 30 -A "$UA" -o apkmirror_search.html -w "%{http_code} %{size_download} %{url_effective}\n" "https://www.apkmirror.com/?post_type=app_release&searchtype=apk&s=hermes+agent+nous"
+          head -c 300 apkmirror_search.html; echo
           echo "=== result ==="
           if [ -f hermes.apk ]; then sha256sum hermes.apk; stat -c %s hermes.apk; else echo "NO APK"; fi
           echo "=== done ==="
@@ -79,4 +70,3 @@ PY
           gh release create apk --title "Hermes Mobile APK" --notes "downloaded $(date -u)" 2>&1 || true
           gh release upload apk probe.txt --clobber 2>&1 || true
           if [ -f hermes.apk ]; then gh release upload apk hermes.apk --clobber 2>&1 || true; fi
-          gh release view apk --json assets 2>&1 || true
