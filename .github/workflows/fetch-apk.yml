@@ -15,44 +15,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download APK (probe v5)
+      - name: Download APK (v6 apk-pure ack)
         shell: bash
         run: |
           set +e
           {
           echo "=== date $(date -u) ==="
-          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          APKUA="APKPure/3.19.15 (AUTOHUB)"
           PKG=ai.nousresearch.hermes.mobile
-          echo "=== connectivity ==="
-          for u in https://apkpure.com/ https://api.pureapk.com/ https://apkmirror.com/ https://www.apkmirror.com/ https://apkfab.com/ https://apk.support/ https://apksos.com/ https://apkmonk.com/ https://aptoide.com/ https://uptodown.com/ "https://play.google.com/store/apps/details?id=$PKG&hl=en&gl=US" https://github.com/; do
-            echo -n "$u => "; curl -sS -o /dev/null -w "%{http_code} %{time_total}s\n" --max-time 15 -A "$UA" "$u" 2>&1
-          done
-          echo "=== pureapk app_version API ==="
-          curl -sS --max-time 30 -A "$APKUA" -H "Ual-Access-Businessid: projecta" -H "Accept: application/json" -o pureapk_api.json -w "%{http_code} %{size_download} %{content_type}\n" "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=$PKG"
-          head -c 1500 pureapk_api.json; echo
-          grep -oE 'https?://[^"\\ ]+' pureapk_api.json | sort -u > urls.txt
-          echo "--- urls in api json:"; cat urls.txt
-          echo "=== apkeep apk-pure ==="
           curl -sSL --max-time 120 -o apkeep "https://github.com/EFForg/apkeep/releases/download/1.1.0/apkeep-x86_64-unknown-linux-gnu" -w "apkeep dl: %{http_code}\n"
           chmod +x apkeep
-          timeout 180 ./apkeep -a "$PKG" -d apk-pure . 2>&1
-          echo "apkeep exit=$?"
+          echo "=== apk-pure list versions ==="
+          timeout 120 ./apkeep -l -a "$PKG" -d apk-pure 2>&1 | head -30
+          echo "=== apk-pure download ==="
+          timeout 240 ./apkeep -a "$PKG" -d apk-pure -o 'acknowledge_dangers=true' . 2>&1
+          echo "exit=$?"
           ls -la
           cand=$(ls -S *.apk *.xapk 2>/dev/null | head -1)
           if [ -n "$cand" ] && [ "$(head -c 2 "$cand")" = "PK" ]; then mv "$cand" hermes.apk; echo "got $cand"; fi
-          if [ ! -f hermes.apk ]; then
-            echo "=== try urls from api json ==="
-            while read -r u; do
-              [ -z "$u" ] && continue
-              echo "try: $u"
-              curl -sSL --max-time 120 -A "$APKUA" -H "Ual-Access-Businessid: projecta" -o cand.bin -w "%{http_code} %{size_download} %{content_type}\n" "$u"
-              if [ "$(head -c 2 cand.bin)" = "PK" ]; then mv cand.bin hermes.apk; echo "downloaded from $u"; break; fi
-            done < urls.txt
-          fi
-          echo "=== apkmirror page probe ==="
-          curl -sSL --max-time 30 -A "$UA" -o apkmirror_search.html -w "%{http_code} %{size_download} %{url_effective}\n" "https://www.apkmirror.com/?post_type=app_release&searchtype=apk&s=hermes+agent+nous"
-          head -c 300 apkmirror_search.html; echo
           echo "=== result ==="
           if [ -f hermes.apk ]; then sha256sum hermes.apk; stat -c %s hermes.apk; else echo "NO APK"; fi
           echo "=== done ==="
