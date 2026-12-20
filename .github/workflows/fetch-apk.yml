@@ -2,7 +2,7 @@ name: fetch-hermes-apk
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -11,44 +11,60 @@ permissions:
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
-      - name: Download APK
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download APK (probe)
+        shell: bash
         run: |
-          set -uxo pipefail
+          set +e
+          {
+          echo "=== date $(date -u) ==="
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          echo "== 1. apkpure direct =="
-          curl -L --fail --connect-timeout 15 --max-time 150 -A "$UA" -o hermes.apk "https://d.apkpure.com/b/APK/ai.nousresearch.hermes.mobile?version=latest" || true
-          ls -la hermes.apk || true
-          file hermes.apk || true
-          if [ ! -f hermes.apk ] || ! head -c 2 hermes.apk | grep -q PK; then
-            rm -f hermes.apk
-            echo "== 2. apkeep apkpure =="
-            curl -L --fail --connect-timeout 15 --max-time 120 -o apkeep.tar.gz "https://github.com/EFForg/apkeep/releases/latest/download/apkeep-x86_64-unknown-linux-musl.tar.gz" || true
-            tar tzf apkeep.tar.gz || true
-            tar xzf apkeep.tar.gz || true
-            ls -la
-            chmod +x apkeep || true
-            ./apkeep -a ai.nousresearch.hermes.mobile -d apkpure . || true
-            ls -la
-            f=$(find . -maxdepth 2 -name '*.apk' -printf '%s %p\n' 2>/dev/null | sort -n | tail -1 | awk '{print $2}')
-            if [ -n "$f" ]; then mv "$f" hermes.apk; fi
+          PKG=ai.nousresearch.hermes.mobile
+          echo "=== connectivity ==="
+          for u in https://apkpure.com/ https://d.apkpure.com/ https://apkpure.net/ https://apkcombo.com/ https://play.google.com/ https://github.com/ https://api.github.com/; do
+            echo -n "$u => "; curl -sS -o /dev/null -w "%{http_code} %{time_total}s\n" --max-time 15 -A "$UA" "$u" 2>&1
+          done
+          echo "=== apkpure page ==="
+          curl -sSL --max-time 30 -A "$UA" -o apkpure_page.html -w "%{http_code} %{size_download} %{url_effective}\n" "https://apkpure.com/hermes-agent-by-nous-research/ai.nousresearch.hermes.mobile"
+          head -c 400 apkpure_page.html; echo
+          grep -o 'https://d.apkpure.com[^"\\]*' apkpure_page.html | head -5
+          echo "=== d.apkpure direct ==="
+          curl -sSL --max-time 90 -A "$UA" -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" -o direct.bin -w "%{http_code} %{size_download} %{content_type} %{url_effective}\n" "https://d.apkpure.com/b/APK/$PKG?version=latest"
+          file direct.bin; head -c 64 direct.bin | strings | head -3
+          if [ "$(head -c 2 direct.bin)" = "PK" ]; then mv direct.bin hermes.apk; echo "direct download looks like a ZIP/APK"; fi
+          echo "=== apkeep ==="
+          curl -sSL --max-time 120 -o apkeep "https://github.com/EFForg/apkeep/releases/download/1.1.0/apkeep-x86_64-unknown-linux-gnu" -w "apkeep dl: %{http_code} %{size_download}\n"
+          chmod +x apkeep
+          ./apkeep --version 2>&1
+          if [ ! -f hermes.apk ]; then
+            for src in apkpure apkmirror apkcombo; do
+              echo "--- apkeep source: $src ---"
+              timeout 180 ./apkeep -a "$PKG" -d "$src" . 2>&1
+              echo "exit=$?"
+              ls -la 2>/dev/null
+              cand=$(ls -S *.apk *.xapk 2>/dev/null | head -1)
+              if [ -n "$cand" ] && [ "$(head -c 2 "$cand")" = "PK" ]; then mv "$cand" hermes.apk; echo "got $cand as hermes.apk"; break; fi
+            done
           fi
-          echo "== final =="
-          ls -la hermes.apk
-          file hermes.apk
-          sha256sum hermes.apk
-          unzip -l hermes.apk | head -15 || true
-          echo "== sdk tools =="
-          ls "$ANDROID_HOME/build-tools" 2>/dev/null || true
-          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | tail -1 || true)
-          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1 || true)
-          if [ -n "$AAPT" ]; then "$AAPT" dump badging hermes.apk | head -12 || true; fi
-          if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --print-certs hermes.apk || true; fi
+          echo "=== result ==="
+          ls -la
+          if [ -f hermes.apk ]; then sha256sum hermes.apk; stat -c %s hermes.apk; else echo "NO APK"; fi
+          echo "=== done ==="
+          } > probe.txt 2>&1
+          cat probe.txt
+
       - name: Publish release
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view apk >/dev/null 2>&1 || gh release create apk --title "Hermes Mobile APK" --notes "Official Hermes Agent by Nous Research APK"
-          gh release upload apk hermes.apk --clobber
+          set +e
+          gh release delete apk --cleanup-tag -y 2>&1 || true
+          gh release create apk --title "Hermes Mobile APK" --notes "downloaded $(date -u)" 2>&1 || true
+          gh release upload apk probe.txt --clobber 2>&1 || true
+          if [ -f hermes.apk ]; then gh release upload apk hermes.apk --clobber 2>&1 || true; fi
+          gh release view apk --json assets 2>&1 || true
