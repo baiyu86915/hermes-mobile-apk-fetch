@@ -15,42 +15,54 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download APK (probe)
+      - name: Download APK (probe v4)
         shell: bash
         run: |
           set +e
           {
           echo "=== date $(date -u) ==="
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          APKUA="APKPure/3.19.15 (AUTOHUB)"
           PKG=ai.nousresearch.hermes.mobile
           echo "=== connectivity ==="
-          for u in https://apkpure.com/ https://d.apkpure.com/ https://apkpure.net/ https://apkcombo.com/ https://play.google.com/ https://github.com/ https://api.github.com/; do
+          for u in https://apkpure.com/ https://d.apkpure.com/ https://api.pureapk.com/ https://apkmirror.com/ https://www.apkmirror.com/ https://apkfab.com/ https://apk.support/ https://apksos.com/ https://apkmonk.com/ https://www.apkmonk.com/ https://aptoide.com/ https://en.aptoide.com/ https://uptodown.com/ https://en.uptodown.com/ https://play.google.com/store/apps/details?id=$PKG https://github.com/; do
             echo -n "$u => "; curl -sS -o /dev/null -w "%{http_code} %{time_total}s\n" --max-time 15 -A "$UA" "$u" 2>&1
           done
-          echo "=== apkpure page ==="
-          curl -sSL --max-time 30 -A "$UA" -o apkpure_page.html -w "%{http_code} %{size_download} %{url_effective}\n" "https://apkpure.com/hermes-agent-by-nous-research/ai.nousresearch.hermes.mobile"
-          head -c 400 apkpure_page.html; echo
-          grep -o 'https://d.apkpure.com[^"\\]*' apkpure_page.html | head -5
-          echo "=== d.apkpure direct ==="
-          curl -sSL --max-time 90 -A "$UA" -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" -o direct.bin -w "%{http_code} %{size_download} %{content_type} %{url_effective}\n" "https://d.apkpure.com/b/APK/$PKG?version=latest"
-          file direct.bin; head -c 64 direct.bin | strings | head -3
-          if [ "$(head -c 2 direct.bin)" = "PK" ]; then mv direct.bin hermes.apk; echo "direct download looks like a ZIP/APK"; fi
-          echo "=== apkeep ==="
-          curl -sSL --max-time 120 -o apkeep "https://github.com/EFForg/apkeep/releases/download/1.1.0/apkeep-x86_64-unknown-linux-gnu" -w "apkeep dl: %{http_code} %{size_download}\n"
+          echo "=== pureapk app_version API ==="
+          curl -sS --max-time 30 -A "$APKUA" -H "Ual-Access-Businessid: projecta" -H "Accept: application/json" -o pureapk_api.json -w "%{http_code} %{size_download} %{content_type}\n" "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=$PKG"
+          head -c 1500 pureapk_api.json; echo
+          echo "=== apkeep apk-pure ==="
+          curl -sSL --max-time 120 -o apkeep "https://github.com/EFForg/apkeep/releases/download/1.1.0/apkeep-x86_64-unknown-linux-gnu" -w "apkeep dl: %{http_code}\n"
           chmod +x apkeep
-          ./apkeep --version 2>&1
-          if [ ! -f hermes.apk ]; then
-            for src in apkpure apkmirror apkcombo; do
-              echo "--- apkeep source: $src ---"
-              timeout 180 ./apkeep -a "$PKG" -d "$src" . 2>&1
-              echo "exit=$?"
-              ls -la 2>/dev/null
-              cand=$(ls -S *.apk *.xapk 2>/dev/null | head -1)
-              if [ -n "$cand" ] && [ "$(head -c 2 "$cand")" = "PK" ]; then mv "$cand" hermes.apk; echo "got $cand as hermes.apk"; break; fi
-            done
+          timeout 180 ./apkeep -a "$PKG" -d apk-pure . 2>&1
+          echo "apkeep exit=$?"
+          ls -la
+          cand=$(ls -S *.apk *.xapk 2>/dev/null | head -1)
+          if [ -n "$cand" ] && [ "$(head -c 2 "$cand")" = "PK" ]; then mv "$cand" hermes.apk; echo "got $cand"; fi
+          echo "=== try download_url from API json if any ==="
+          if [ ! -f hermes.apk ] && [ -s pureapk_api.json ]; then
+            python3 - <<'PY'
+import json,re
+try:
+    d=json.load(open('pureapk_api.json'))
+    print(json.dumps(d)[:1500])
+    txt=json.dumps(d)
+    urls=re.findall(r'https://[^"\\ ]+', txt)
+    print('URLS:', urls[:10])
+    open('urls.txt','w').write('\n'.join(urls))
+except Exception as e:
+    print('parse err', e)
+PY
+            i=0
+            while read -r u; do
+              i=$((i+1))
+              case "$u" in *apkpure*|*.apk*|*download*) ;;& esac
+              echo "try $i: $u"
+              curl -sSL --max-time 90 -A "$APKUA" -H "Ual-Access-Businessid: projecta" -o cand.bin -w "%{http_code} %{size_download} %{content_type}\n" "$u"
+              if [ "$(head -c 2 cand.bin)" = "PK" ]; then mv cand.bin hermes.apk; echo "downloaded from $u"; break; fi
+            done < urls.txt
           fi
           echo "=== result ==="
-          ls -la
           if [ -f hermes.apk ]; then sha256sum hermes.apk; stat -c %s hermes.apk; else echo "NO APK"; fi
           echo "=== done ==="
           } > probe.txt 2>&1
