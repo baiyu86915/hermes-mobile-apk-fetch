@@ -1,0 +1,54 @@
+name: fetch-hermes-apk
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download APK
+        run: |
+          set -uxo pipefail
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          echo "== 1. apkpure direct =="
+          curl -L --fail --connect-timeout 15 --max-time 150 -A "$UA" -o hermes.apk "https://d.apkpure.com/b/APK/ai.nousresearch.hermes.mobile?version=latest" || true
+          ls -la hermes.apk || true
+          file hermes.apk || true
+          if [ ! -f hermes.apk ] || ! head -c 2 hermes.apk | grep -q PK; then
+            rm -f hermes.apk
+            echo "== 2. apkeep apkpure =="
+            curl -L --fail --connect-timeout 15 --max-time 120 -o apkeep.tar.gz "https://github.com/EFForg/apkeep/releases/latest/download/apkeep-x86_64-unknown-linux-musl.tar.gz" || true
+            tar tzf apkeep.tar.gz || true
+            tar xzf apkeep.tar.gz || true
+            ls -la
+            chmod +x apkeep || true
+            ./apkeep -a ai.nousresearch.hermes.mobile -d apkpure . || true
+            ls -la
+            f=$(find . -maxdepth 2 -name '*.apk' -printf '%s %p\n' 2>/dev/null | sort -n | tail -1 | awk '{print $2}')
+            if [ -n "$f" ]; then mv "$f" hermes.apk; fi
+          fi
+          echo "== final =="
+          ls -la hermes.apk
+          file hermes.apk
+          sha256sum hermes.apk
+          unzip -l hermes.apk | head -15 || true
+          echo "== sdk tools =="
+          ls "$ANDROID_HOME/build-tools" 2>/dev/null || true
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | tail -1 || true)
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1 || true)
+          if [ -n "$AAPT" ]; then "$AAPT" dump badging hermes.apk | head -12 || true; fi
+          if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --print-certs hermes.apk || true; fi
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view apk >/dev/null 2>&1 || gh release create apk --title "Hermes Mobile APK" --notes "Official Hermes Agent by Nous Research APK"
+          gh release upload apk hermes.apk --clobber
